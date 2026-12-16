@@ -113,19 +113,21 @@ namespace UnityCommonEx
             for (int i = 0; i < category.Groups.Length; i++)
             {
                 GameSettingGroupConfig group = category.Groups[i];
-                if (group == null)
+                if (group?.Fields == null)
                     continue;
 
-                CreateGroupHeader(group, parent);
-
-                if (group.Fields == null)
-                    continue;
-
+                bool headerCreated = false;
                 for (int j = 0; j < group.Fields.Length; j++)
                 {
                     GameSettingFieldConfig fieldConfig = group.Fields[j];
-                    if (fieldConfig == null)
+                    if (fieldConfig == null || !fieldConfig.IsVisible())
                         continue;
+
+                    if (!headerCreated)
+                    {
+                        CreateGroupHeader(group, parent);
+                        headerCreated = true;
+                    }
 
                     CreateFieldUI(fieldConfig, parent, manager);
                 }

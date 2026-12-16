@@ -16,6 +16,20 @@ namespace UnityCommonEx
         public CachedStaticMethodRef InitFunc;
 
         [JsonProperty(Required = Required.Default)]
+        public CachedStaticMethodRef VisibleFunc;
+
+        public bool IsVisible()
+        {
+            if (string.IsNullOrWhiteSpace(VisibleFunc?.Function))
+                return true;
+
+            if (!VisibleFunc.IsResolved)
+                VisibleFunc.Init(System.Type.EmptyTypes, typeof(bool), $"{FieldName}.VisibleFunc");
+
+            return VisibleFunc.TryInvoke(Array.Empty<object>(), out bool visible) && visible;
+        }
+
+        [JsonProperty(Required = Required.Default)]
         public bool ChangeImmediately = false;
 
         public static void RegisterTypeReflections()
