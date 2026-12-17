@@ -14,6 +14,7 @@ namespace UnityCommonEx
             new Dictionary<(ControllerTabNavigation, int), ControllerFocusTarget>();
         private readonly List<(ControllerTabNavigation, int)> staleTabMemories = new List<(ControllerTabNavigation, int)>();
         private ControllerFocusTarget focused;
+        private ControllerFocusTarget columnAnchorTarget;
         private PointerEventData pointer;
         private EventSystem EventSystem;
         private Vector2 lastFocusPosition;
@@ -157,6 +158,7 @@ namespace UnityCommonEx
 
         public void SetFocus(ControllerFocusTarget target)
         {
+            columnAnchorTarget = null;
             if (pointer == null) return;
             focusedTabs = target != null ? target.GetComponentInParent<ControllerTabNavigation>() : null;
             focusedTabIndex = focusedTabs != null ? focusedTabs.SelectedIndex : 0;
@@ -176,6 +178,7 @@ namespace UnityCommonEx
 
         public void MoveFocus(Vector2 direction)
         {
+            columnAnchorTarget = null;
             if (focused == null) { SetFocus(InitialTarget()); return; }
             if (!focused.IsVisibleInViewport) { RestoreVisibleFocus(); return; }
             if (focused.Control is Slider slider && direction.x != 0f)
@@ -184,25 +187,122 @@ namespace UnityCommonEx
                     slider.wholeNumbers ? 1f : Mathf.Max((slider.maxValue - slider.minValue) / 100f, 0.01f));
                 return;
             }
-            var origin = focused.ScreenPosition;
+            var best = FindDirectionalTarget(focused, direction, targets);
+            if (best != null) SetFocus(best);
+        }
+
+        private static bool CanUseExplicit(ControllerFocusTarget source, ControllerNavigationRule rule,
+            IReadOnlyList<ControllerFocusTarget> available)
+        {
+            var target = rule.ExplicitTarget;
+            if (target == null || target == source || !target.CanFocus) return false;
+            if (rule.RegionPolicy == NavigationRegionPolicy.SameRegionOnly && target.RegionRoot != source.RegionRoot)
+                return false;
+            for (int i = 0; i < available.Count; i++)
+                if (available[i] == target) return true;
+            return false;
+        }
+
+        // The caller supplies the current scope's filtered targets, including scrollable items.
+        public static ControllerFocusTarget FindDirectionalTarget(ControllerFocusTarget source, Vector2 direction,
+            IReadOnlyList<ControllerFocusTarget> available)
+        {
+            if (source == null || direction == Vector2.zero) return null;
+            var rule = source.RuleFor(direction);
+            if (CanUseExplicit(source, rule, available)) return rule.ExplicitTarget;
+
+            var origin = source.ScreenPosition;
             ControllerFocusTarget best = null;
+            int bestRank = int.MaxValue;
             float bestScore = float.MaxValue;
-            foreach (var candidate in targets)
+            for (int i = 0; i < available.Count; i++)
             {
-                if (candidate == focused) continue;
+                var candidate = available[i];
+                if (candidate == null || candidate == source || candidate == rule.ExplicitTarget) continue;
+                bool sameRegion = candidate.RegionRoot == source.RegionRoot;
+                if (!sameRegion && rule.RegionPolicy == NavigationRegionPolicy.SameRegionOnly) continue;
+                int rank = !sameRegion && source.RegionRoot != null &&
+                    rule.RegionPolicy == NavigationRegionPolicy.PreferSameRegion ? 1 : 0;
+                if (rank > bestRank) continue;
+
                 Vector2 delta = candidate.ScreenPosition - origin;
                 float forward = Vector2.Dot(delta, direction);
                 if (forward < 1f) continue;
                 float sideways = Mathf.Abs(delta.x * direction.y - delta.y * direction.x);
-                float score = forward + sideways * sideways / Mathf.Max(forward, 1f);
-                // Staggered grids need the adjacent row to win over an aligned target two rows away.
-                if (!focused.PreferNearestInDirection) score += sideways * 3f;
-                if (candidate.RegionRoot != focused.RegionRoot) score += 100f;
-                if (score >= bestScore) continue;
+                float score = SpatialScore(forward, sideways, source.Scoring);
+                if (!sameRegion && rule.RegionPolicy == NavigationRegionPolicy.Default) score += 100f;
+                if (rank == bestRank && score >= bestScore) continue;
+                bestRank = rank;
                 bestScore = score;
                 best = candidate;
             }
-            if (best != null) SetFocus(best);
+            return best;
+        }
+
+        private static float SpatialScore(float forward, float sideways, NavigationScoring scoring)
+        {
+            float score = forward + sideways * sideways / forward;
+            // Staggered grids need the adjacent row to win over an aligned target two rows away.
+            if (scoring == NavigationScoring.Default) score += sideways * 3f;
+            return score;
+        }
+
+        public bool TryMoveInRows<TRow>(Vector2 direction, Transform entryRoot, TRow row) where TRow : Component
+        {
+            if (focused == null || entryRoot == null || row == null || row.transform.parent != entryRoot ||
+                !focused.IsVisibleInViewport) return false;
+            var rule = focused.RuleFor(direction);
+            if (rule.RegionPolicy != NavigationRegionPolicy.Default || CanUseExplicit(focused, rule, targets))
+                return false;
+
+            bool horizontal = direction.x != 0f;
+            if (horizontal && focused.Control is Slider) return false;
+
+            var columnAnchor = horizontal || columnAnchorTarget == null ? focused : columnAnchorTarget;
+            float columnX = columnAnchor.ScreenPosition.x;
+            int rowIndex = row.transform.GetSiblingIndex();
+            int rowStep = direction.y > 0f ? -1 : 1;
+            int nearestRowDistance = int.MaxValue;
+            int nearestRowTargetCount = 0;
+            float nearestDistance = float.PositiveInfinity;
+            float nearestX = float.PositiveInfinity;
+            ControllerFocusTarget nearest = null;
+
+            foreach (var candidate in targets)
+            {
+                if (!candidate.transform.IsChildOf(entryRoot)) continue;
+                var candidateRow = candidate.GetComponentInParent<TRow>();
+                if (candidateRow == null || candidateRow.transform.parent != entryRoot) continue;
+
+                int rowDistance = (candidateRow.transform.GetSiblingIndex() - rowIndex) * rowStep;
+                if (horizontal ? rowDistance != 0 : rowDistance <= 0 || rowDistance > nearestRowDistance) continue;
+
+                float x = candidate.ScreenPosition.x;
+                float offset = x - columnX;
+                if (horizontal && offset * direction.x < 1f) continue;
+
+                if (rowDistance < nearestRowDistance)
+                {
+                    nearestRowDistance = rowDistance;
+                    nearestRowTargetCount = 0;
+                    nearestDistance = float.PositiveInfinity;
+                    nearestX = float.PositiveInfinity;
+                }
+                nearestRowTargetCount++;
+
+                float distance = Mathf.Abs(offset);
+                if (Mathf.Approximately(distance, nearestDistance) ? x >= nearestX : distance >= nearestDistance) continue;
+                nearestDistance = distance;
+                nearestX = x;
+                nearest = candidate;
+            }
+
+            if (nearest == null) return horizontal;
+
+            // Keep the incoming column while moving through rows with a single focus target.
+            SetFocus(nearest);
+            columnAnchorTarget = !horizontal && nearestRowTargetCount == 1 ? columnAnchor : null;
+            return true;
         }
 
         public void ChangeRegion(int delta)

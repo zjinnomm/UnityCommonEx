@@ -17,6 +17,17 @@ namespace UnityCommonEx
         bool IsControllerReordering { get; }
     }
 
+    public enum NavigationScoring { Default = 0, PreferNearest = 1 }
+    public enum NavigationRegionPolicy { Default = 0, PreferSameRegion = 1, SameRegionOnly = 2, IgnoreRegion = 3 }
+
+    [System.Serializable]
+    public struct ControllerNavigationRule
+    {
+        public NavigationRegionPolicy RegionPolicy;
+        [Tooltip("Overrides spatial navigation when available in the current focus layer and scope. SameRegionOnly still applies.")]
+        public ControllerFocusTarget ExplicitTarget;
+    }
+
     [DisallowMultipleComponent]
     public class ControllerFocusTarget : MonoBehaviour
     {
@@ -27,8 +38,18 @@ namespace UnityCommonEx
         public Selectable Control;
         public MonoBehaviour Item;
         public Transform RegionRoot;
-        [Tooltip("Prefer nearby targets over column alignment when navigating a staggered grid.")]
-        public bool PreferNearestInDirection;
+        [Tooltip("PreferNearest reduces the alignment penalty for staggered grids.")]
+        public NavigationScoring Scoring;
+        public ControllerNavigationRule Up;
+        public ControllerNavigationRule Down;
+        public ControllerNavigationRule Left;
+        public ControllerNavigationRule Right;
+
+        public ControllerNavigationRule RuleFor(Vector2 direction)
+        {
+            if (direction.x != 0f) return direction.x > 0f ? Right : Left;
+            return direction.y > 0f ? Up : Down;
+        }
         public bool BackgroundAction;
         public bool UsePointerClick;
         public int InitialPriority;
